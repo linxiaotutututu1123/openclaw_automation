@@ -1,0 +1,305 @@
+# 场景配置文件 - 系统监控与维护
+# 场景ID: system-monitoring-maintenance
+# 描述: 系统资源监控、告警和自动化维护任务
+
+scenario:
+  id: "system-monitoring-maintenance"
+  name: "系统监控与维护"
+  description: "持续监控系统资源，自动执行清理、备份和维护任务"
+  version: "1.0.0"
+  category: "operations"
+  enabled: true
+  
+  # 触发器配置
+  triggers:
+    - type: "cron"
+      schedule: "*/5 * * * *"  # 每5分钟
+      name: "metrics_collection"
+      
+    - type: "cron"  
+      schedule: "0 2 * * *"  # 每天凌晨2点
+      name: "daily_maintenance"
+      
+    - type: "system"
+      metrics:
+        - name: "disk_usage"
+          threshold: 85
+          operator: ">"
+          
+        - name: "memory_usage"
+          threshold: 90
+          operator: ">"
+          
+        - name: "cpu_usage"
+          threshold: 80
+          operator: ">"
+          duration: "5m"
+          
+  # 变量定义
+  variables:
+    - name: "check_time"
+      value: "{{now()}}"
+    - name: "hostname"
+      value: "{{system.hostname}}"
+    - name: "alert_threshold"
+      value: 85
+      
+  # 工作流步骤
+  workflow:
+    # ========== 指标收集 ==========
+    - step: 1
+      id: "collect_system_metrics"
+      name: "收集系统指标"
+      skill: "system"
+      action: "get_metrics"
+      input:
+        metrics:
+          - cpu_percent
+          - memory_percent
+          - disk_usage
+          - network_io
+          - load_average
+      output:
+        metrics_data: "{{result}}"
+      condition: "{{trigger.name}} == 'metrics_collection'"
+      
+    - step: 2
+      id: "store_metrics"
+      name: "存储指标数据"
+      skill: "analytics"
+      action: "record_metrics"
+      input:
+        data: "{{steps.collect_system_metrics.output.metrics_data}}"
+        timestamp: "{{variables.check_time}}"
+        tags:
+          host: "{{variables.hostname}}"
+          source: "system_monitoring"
+      depends_on: ["collect_system_metrics"]
+      
+    - step: 3
+      id: "check_thresholds"
+      name: "检查告警阈值"
+      action: "evaluate_conditions"
+      input:
+        conditions:
+          - name: "disk_critical"
+            expression: "{{steps.collect_system_metrics.output.metrics_data.disk_usage}} > 90"
+          - name: "disk_warning"
+            expression: "{{steps.collect_system_metrics.output.metrics_data.disk_usage}} > {{variables.alert_threshold}}"
+          - name: "memory_critical"
+            expression: "{{steps.collect_system_metrics.output.metrics_data.memory_percent}} > 95"
+          - name: "cpu_high"
+            expression: "{{steps.collect_system_metrics.output.metrics_data.cpu_percent}} > 80"
+      output:
+        alerts: "{{result.triggered}}"
+      
+    # ========== 磁盘告警处理 ==========
+    - step: 4
+      id: "alert_disk_warning"
+      name: "磁盘空间警告"
+      skill: "slack"
+      action: "send_message"
+      input:
+        channel: "#ops-alerts"
+        attachments:
+          - color: "warning"
+            title: "⚠️ 磁盘空间警告"
+            text: "{{variables.hostname}} 磁盘使用率: {{steps.collect_system_metrics.output.metrics_data.disk_usage}}%"
+            fields:
+              - title: "主机"
+                value: "{{variables.hostname}}"
+                short: true
+              - title: "使用率"
+                value: "{{steps.collect_system_metrics.output.metrics_data.disk_usage}}%"
+                short: true
+            footer: "OpenClaw System Monitor"
+      condition: "{{steps.check_thresholds.output.alerts.disk_warning}} == true"
+      
+    - step: 5
+      id: "auto_cleanup_disk"
+      name: "自动磁盘清理"
+      skill: "system"
+      action: "cleanup_disk"
+      input:
+        targets:
+          - path: "/tmp"
+            max_age_days: 7
+          - path: "/var/log"
+            max_size_gb: 5
+            compress: true
+          - path: "~/.cache"
+            max_age_days: 30
+        docker:
+          prune_images: true
+          prune_volumes: true
+          prune_networks: true
+      condition: "{{steps.check_thresholds.output.alerts.disk_critical}} == true or {{trigger.name}} == 'daily_maintenance'"
+      
+    - step: 6
+      id: "notify_cleanup_result"
+      name: "通知清理结果"
+      skill: "slack"
+      action: "send_message"
+      input:
+        channel: "#ops-alerts"
+        text: |
+          🧹 磁盘清理完成
+          
+          主机: {{variables.hostname}}
+          清理空间: {{steps.auto_cleanup_disk.output.freed_space_gb}} GB
+          删除文件: {{steps.auto_cleanup_disk.output.deleted_files_count}}
+      condition: "{{steps.auto_cleanup_disk.status}} == 'success'"
+      depends_on: ["auto_cleanup_disk"]
+      
+    # ========== 内存告警处理 ==========
+    - step: 7
+      id: "alert_memory_critical"
+      name: "内存不足告警"
+      skill: "slack"
+      action: "send_message"
+      input:
+        channel: "#ops-critical"
+        text: "🚨 内存严重不足！{{variables.hostname}} 内存使用率: {{steps.collect_system_metrics.output.metrics_data.memory_percent}}%"
+      condition: "{{steps.check_thresholds.output.alerts.memory_critical}} == true"
+      
+    - step: 8
+      id: "memory_analysis"
+      name: "内存使用分析"
+      skill: "system"
+      action: "analyze_memory"
+      input:
+        top_processes: 10
+      condition: "{{steps.check_thresholds.output.alerts.memory_critical}} == true"
+      output:
+        top_memory_processes: "{{result.processes}}"
+        
+    - step: 9
+      id: "kill_memory_hogs"
+      name: "终止内存大户"
+      skill: "system"
+      action: "kill_processes"
+      input:
+        processes: "{{steps.memory_analysis.output.top_memory_processes}}"
+        threshold_mb: 1000
+        exclude_patterns:
+          - "kernel"
+          - "system"
+          - "docker"
+      condition: "{{steps.memory_analysis.output.top_memory_processes[0].memory_mb}} > 2000"
+      optional: true
+      
+    # ========== CPU告警处理 ==========
+    - step: 10
+      id: "alert_cpu_high"
+      name: "CPU高负载告警"
+      skill: "slack"
+      action: "send_message"
+      input:
+        channel: "#ops-alerts"
+        text: "⚡ CPU负载过高: {{steps.collect_system_metrics.output.metrics_data.cpu_percent}}% 持续5分钟"
+      condition: "{{steps.check_thresholds.output.alerts.cpu_high}} == true"
+      
+    # ========== 日常维护任务 ==========
+    - step: 11
+      id: "docker_maintenance"
+      name: "Docker维护"
+      skill: "docker"
+      action: "system_prune"
+      input:
+        all: false
+        volumes: true
+        networks: true
+        dangling: true
+      condition: "{{trigger.name}} == 'daily_maintenance'"
+      
+    - step: 12
+      id: "log_rotation"
+      name: "日志轮转"
+      skill: "system"
+      action: "rotate_logs"
+      input:
+        configs:
+          - path: "/var/log/app"
+            max_size: "100M"
+            max_files: 10
+          - path: "/var/log/nginx"
+            max_size: "50M"
+            max_files: 7
+        compress: true
+        upload_to_s3: "{{config.log_archive_bucket}}"
+      condition: "{{trigger.name}} == 'daily_maintenance'"
+      
+    - step: 13
+      id: "backup_important_files"
+      name: "重要文件备份"
+      skill: "aws-s3"
+      action: "sync_directory"
+      input:
+        source: "~/.config/openclaw"
+        destination: "s3://{{config.backup_bucket}}/system-config/{{format_date(now(), 'YYYY-MM-DD')}}"
+        exclude:
+          - "*.log"
+          - "*.tmp"
+      condition: "{{trigger.name}} == 'daily_maintenance'"
+      
+    - step: 14
+      id: "update_package_list"
+      name: "更新软件包列表"
+      skill: "system"
+      action: "apt_update"
+      condition: "{{trigger.name}} == 'daily_maintenance' and {{system.os}} == 'linux'"
+      optional: true
+      
+    - step: 15
+      id: "generate_daily_report"
+      name: "生成日报"
+      skill: "docx"
+      action: "create_report"
+      input:
+        template: "system_daily_report"
+        data:
+          date: "{{format_date(now(), 'YYYY-MM-DD')}}"
+          metrics: "{{steps.collect_system_metrics.output.metrics_data}}"
+          alerts: "{{steps.check_thresholds.output.alerts}}"
+          maintenance_results:
+            docker: "{{steps.docker_maintenance.output}}"
+            logs: "{{steps.log_rotation.output}}"
+            backup: "{{steps.backup_important_files.output}}"
+      condition: "{{trigger.name}} == 'daily_maintenance'"
+      
+    - step: 16
+      id: "email_daily_report"
+      name: "发送日报邮件"
+      skill: "email-manager-lite"
+      action: "send_email"
+      input:
+        to: "{{config.ops_team_email}}"
+        subject: "[日报] 系统监控报告 - {{format_date(now(), 'YYYY-MM-DD')}}"
+        body: "{{steps.generate_daily_report.output.document_url}}"
+        attachments:
+          - "{{steps.generate_daily_report.output.file_path}}"
+      condition: "{{trigger.name}} == 'daily_maintenance'"
+      depends_on: ["generate_daily_report"]
+      
+  # 错误处理
+  error_handling:
+    - condition: "{{step.status}} == 'failed' and {{step.severity}} == 'critical'"
+      action: "escalate"
+      target: "pagerduty"
+      message: "系统监控流程关键步骤失败: {{step.name}}"
+      
+    - condition: "{{step.status}} == 'failed'"
+      action: "log"
+      level: "error"
+      message: "步骤失败: {{step.name}} - {{step.error}}"
+      
+  # 完成处理
+  on_complete:
+    - action: "cleanup"
+      temp_files: true
+      
+    - action: "metrics"
+      data:
+        workflow_duration: "{{workflow.duration}}"
+        steps_successful: "{{workflow.success_count}}"
+        steps_failed: "{{workflow.failure_count}}"

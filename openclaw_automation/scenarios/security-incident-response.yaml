@@ -1,0 +1,247 @@
+# 场景配置文件 - 安全响应
+# 场景ID: security-incident-response
+# 描述: 安全事件自动响应流程
+
+scenario:
+  id: "security-incident-response"
+  name: "安全事件自动响应"
+  description: "当安全扫描发现高危漏洞或异常活动时，自动执行隔离、通知和修复流程"
+  version: "1.0.0"
+  category: "security"
+  severity: "critical"
+  enabled: true
+  
+  # 触发器配置
+  trigger:
+    type: "event"
+    source: "security-audit"
+    conditions:
+      - field: "severity"
+        operator: "in"
+        values: ["high", "critical"]
+      - field: "status"
+        operator: "equals"
+        value: "new"
+    
+  # 变量定义
+  variables:
+    - name: "incident_id"
+      value: "{{generate_uuid()}}"
+    - name: "alert_time"
+      value: "{{now()}}"
+    - name: "severity"
+      value: "{{event.payload.severity}}"
+    - name: "vulnerability_type"
+      value: "{{event.payload.vulnerability_type}}"
+    - name: "affected_resources"
+      value: "{{event.payload.affected_resources}}"
+    - name: "cvss_score"
+      value: "{{event.payload.cvss_score}}"
+      
+  # 工作流步骤
+  workflow:
+    - step: 1
+      id: "create_incident_record"
+      name: "创建事件记录"
+      skill: "notion"
+      action: "create_page"
+      input:
+        parent:
+          database_id: "{{config.incidents_database_id}}"
+        properties:
+          Title:
+            title:
+              - text:
+                  content: "[{{variables.severity}}] {{variables.vulnerability_type}} - {{variables.incident_id}}"
+          Severity:
+            select:
+              name: "{{variables.severity}}"
+          Status:
+            select:
+              name: "Investigating"
+          CVSS Score:
+            number: "{{variables.cvss_score}}"
+          Affected Resources:
+            multi_select:
+              - name: "{{item}}"
+                for: "{{variables.affected_resources}}"
+          Created At:
+            date:
+              start: "{{variables.alert_time}}"
+      output:
+        incident_page_id: "{{result.id}}"
+      
+    - step: 2
+      id: "classify_threat"
+      name: "威胁分类与评估"
+      skill: "llm-council"
+      action: "analyze_threat"
+      input:
+        alert_data: "{{event.payload}}"
+        context: "production_systems"
+      output:
+        threat_category: "{{result.category}}"
+        recommended_action: "{{result.recommendation}}"
+        auto_fixable: "{{result.auto_fixable}}"
+      timeout: 60
+      
+    - step: 3
+      id: "escalation_decision"
+      name: "升级决策"
+      action: "condition"
+      condition: "{{variables.severity}} == 'critical' or {{variables.cvss_score}} >= 9.0"
+      branches:
+        - name: "critical"
+          condition: "true"
+          steps:
+            - skill: "pagerduty"
+              action: "create_incident"
+              input:
+                title: "Critical Security Alert: {{variables.vulnerability_type}}"
+                urgency: "high"
+                service_key: "{{config.pagerduty_service_key}}"
+                body: "Incident ID: {{variables.incident_id}}\nCVSS: {{variables.cvss_score}}"
+        - name: "standard"
+          condition: "false"
+          steps: []
+          
+    - step: 4
+      id: "immediate_notification"
+      name: "立即通知安全团队"
+      skill: "slack"
+      action: "send_message"
+      input:
+        channel: "#security-alerts"
+        text: "🚨 安全事件警报"
+        attachments:
+          - color: "danger"
+            title: "{{variables.vulnerability_type}}"
+            fields:
+              - title: "事件ID"
+                value: "{{variables.incident_id}}"
+                short: true
+              - title: "严重程度"
+                value: "{{variables.severity}}"
+                short: true
+              - title: "CVSS评分"
+                value: "{{variables.cvss_score}}"
+                short: true
+              - title: "分类"
+                value: "{{steps.classify_threat.output.threat_category}}"
+                short: true
+            actions:
+              - name: "查看详情"
+                text: "查看Notion"
+                type: "button"
+                url: "{{steps.create_incident_record.output.incident_page_url}}"
+              - name: "确认收到"
+                text: "确认收到"
+                type: "button"
+                style: "primary"
+      depends_on: ["create_incident_record", "classify_threat"]
+      
+    - step: 5
+      id: "isolate_resources"
+      name: "隔离受影响资源"
+      skill: "kubernetes"
+      action: "isolate_workload"
+      input:
+        namespace: "{{event.payload.namespace}}"
+        workload: "{{event.payload.workload_name}}"
+        reason: "security_incident_{{variables.incident_id}}"
+      condition: "{{steps.classify_threat.output.recommended_action}} == 'isolate' and {{config.auto_isolation_enabled}}"
+      depends_on: ["classify_threat"]
+      
+    - step: 6
+      id: "auto_remediation"
+      name: "自动修复"
+      skill: "github"
+      action: "create_pr"
+      input:
+        repo: "{{event.payload.repo}}"
+        title: "[Security] Fix {{variables.vulnerability_type}} - {{variables.incident_id}}"
+        body: |
+          ## 自动修复PR
+          
+          **事件ID:** {{variables.incident_id}}
+          **漏洞类型:** {{variables.vulnerability_type}}
+          **CVSS评分:** {{variables.cvss_score}}
+          
+          此PR由安全自动化系统创建，用于修复检测到的安全漏洞。
+          
+          ### 建议操作
+          - 审查变更
+          - 运行测试
+          - 合并后监控
+        branch: "security/fix-{{variables.incident_id}}"
+        base: "{{event.payload.base_branch}}"
+      condition: "{{steps.classify_threat.output.auto_fixable}} == true"
+      depends_on: ["isolate_resources"]
+      optional: true
+      
+    - step: 7
+      id: "update_incident_status"
+      name: "更新事件状态"
+      skill: "notion"
+      action: "update_page"
+      input:
+        page_id: "{{steps.create_incident_record.output.incident_page_id}}"
+        properties:
+          Status:
+            select:
+              name: "Contained"
+          Actions Taken:
+            rich_text:
+              - text:
+                  content: "{{steps.classify_threat.output.recommended_action}} executed. Auto-fix PR: {{steps.auto_remediation.output.pr_url}}"
+          Updated At:
+            date:
+              start: "{{now()}}"
+      depends_on: ["auto_remediation", "isolate_resources"]
+      
+    - step: 8
+      id: "schedule_followup"
+      name: "安排后续跟进"
+      skill: "calendar"
+      action: "create_event"
+      input:
+        summary: "Review: Security Incident {{variables.incident_id}}"
+        start:
+          date_time: "{{add_time(now(), 24, 'hours')}}"
+        attendees:
+          - "{{config.security_team_email}}"
+        description: |
+          审查安全事件处理结果
+          
+          事件ID: {{variables.incident_id}}
+          漏洞: {{variables.vulnerability_type}}
+          
+          Notion: {{steps.create_incident_record.output.incident_page_url}}
+      condition: "{{variables.severity}} == 'critical'"
+      depends_on: ["update_incident_status"]
+      
+  # 错误处理
+  error_handling:
+    - condition: "{{step.status}} == 'failed'"
+      action: "escalate"
+      target: "pagerduty"
+      message: "安全响应流程失败，需要人工介入"
+      
+    - condition: "{{step.name}} == 'isolate_resources' and {{step.status}} == 'failed'"
+      action: "notify"
+      target: "slack://#security-critical"
+      message: "⚠️ 资源隔离失败！请立即手动处理 - 事件ID: {{variables.incident_id}}"
+      
+  # 完成处理
+  on_complete:
+    - action: "audit_log"
+      data:
+        incident_id: "{{variables.incident_id}}"
+        workflow_duration: "{{workflow.duration}}"
+        remediation_applied: "{{steps.auto_remediation.status}}"
+        
+  # 告警配置
+  alerts:
+    - condition: "{{workflow.duration}} > 300"
+      message: "安全响应流程耗时过长"
+      severity: "warning"

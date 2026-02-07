@@ -1,0 +1,273 @@
+# OpenClaw Hooks 系统配置
+
+version: "1.0.0"
+description: "OPENCLAW 技能自动化场景触发系统配置"
+
+# ==================== 全局配置 ====================
+global:
+  # 系统设置
+  system:
+    name: "OpenClaw Hook Orchestrator"
+    log_level: "info"
+    timezone: "Asia/Shanghai"
+    max_concurrent_workflows: 100
+    default_workflow_timeout: 300
+    
+  # 存储配置
+  storage:
+    type: "sqlite"  # sqlite, postgres, redis
+    path: "~/.openclaw/hooks.db"
+    backup_enabled: true
+    backup_interval: "24h"
+    
+  # 安全配置
+  security:
+    enable_auth: true
+    secret_rotation_days: 30
+    webhook_signature_required: true
+    
+  # 监控配置
+  monitoring:
+    metrics_enabled: true
+    tracing_enabled: true
+    alert_webhook: "${SLACK_WEBHOOK_URL}"
+
+# ==================== 触发器配置 ====================
+triggers:
+  # 时间触发器 (Cron)
+  cron:
+    enabled: true
+    scheduler: "builtin"  # builtin, external
+    timezone_default: "Asia/Shanghai"
+    max_jobs: 500
+    
+  # Webhook触发器
+  webhook:
+    enabled: true
+    bind_address: "0.0.0.0"
+    port: 8080
+    base_path: "/webhooks"
+    max_body_size: "10MB"
+    allowed_ips: []  # 空数组表示允许所有
+    rate_limit:
+      enabled: true
+      requests_per_minute: 60
+      
+  # 文件触发器
+  file:
+    enabled: true
+    watcher_type: "native"  # native, polling
+    poll_interval_ms: 1000
+    ignore_patterns:
+      - "*.tmp"
+      - "*.lock"
+      - ".git/*"
+      - "node_modules/*"
+      
+  # 消息触发器
+  message:
+    enabled: true
+    providers:
+      - slack
+      - discord
+      - telegram
+      - whatsapp
+    command_prefix: "/"
+    
+  # 系统触发器
+  system:
+    enabled: true
+    metrics_interval: 30
+    monitors:
+      - cpu
+      - memory
+      - disk
+      - network
+
+# ==================== 技能注册配置 ====================
+skill_registry:
+  # 自动发现
+  auto_discover:
+    enabled: true
+    paths:
+      - "~/.openclaw/skills"
+    scan_interval: "5m"
+    hot_reload: true
+    
+  # 加载策略
+  loading:
+    lazy_load: true
+    preload_categories:
+      - "core"
+      - "communication"
+    
+  # 版本控制
+  versioning:
+    enforce_compatibility: true
+    min_compatible_version: "1.0.0"
+
+# ==================== 工作流引擎配置 ====================
+workflow_engine:
+  # 执行策略
+  execution:
+    max_parallel_steps: 10
+    default_retry_count: 3
+    retry_backoff: "exponential"  # fixed, linear, exponential
+    retry_delay_seconds: 5
+    
+  # 状态管理
+  state:
+    persistence: true
+    state_ttl_hours: 168  # 7天
+    compression: true
+    
+  # 队列配置
+  queue:
+    type: "memory"  # memory, redis, sqs
+    max_queue_size: 10000
+    priority_levels: 5
+
+# ==================== 钩子默认配置 ====================
+hook_defaults:
+  # 输入验证
+  validation:
+    enabled: true
+    strict_mode: false
+    
+  # 超时设置
+  timeout:
+    default_seconds: 60
+    max_seconds: 300
+    
+  # 日志记录
+  logging:
+    level: "info"
+    include_input: true
+    include_output: true
+    
+  # 错误处理
+  error_handling:
+    on_error: "fail"  # fail, ignore, retry
+    max_retries: 3
+
+# ==================== 集成的外部服务 ====================
+integrations:
+  # 通知服务
+  notifications:
+    slack:
+      webhook_url: "${SLACK_WEBHOOK_URL}"
+      default_channel: "#automation"
+    discord:
+      webhook_url: "${DISCORD_WEBHOOK_URL}"
+    email:
+      smtp_host: "${SMTP_HOST}"
+      smtp_port: 587
+      username: "${SMTP_USER}"
+      password: "${SMTP_PASS}"
+      
+  # 监控服务
+  monitoring:
+    prometheus:
+      enabled: false
+      endpoint: "/metrics"
+    datadog:
+      enabled: false
+      api_key: "${DATADOG_API_KEY}"
+      
+  # 日志服务
+  logging:
+    elasticsearch:
+      enabled: false
+      url: "${ELASTICSEARCH_URL}"
+    loki:
+      enabled: false
+      url: "${LOKI_URL}"
+
+# ==================== 预定义场景配置 ====================
+scenarios:
+  # 开发工作流场景
+  dev_workflow:
+    enabled: true
+    workflows:
+      - "github-pr-review"
+      - "security-scan"
+      - "deployment-pipeline"
+      
+  # 内容创作场景
+  content_creation:
+    enabled: true
+    workflows:
+      - "blog-publishing"
+      - "social-media-posting"
+      - "video-processing"
+      
+  # 运维监控场景
+  operations:
+    enabled: true
+    workflows:
+      - "system-monitoring"
+      - "alert-response"
+      - "backup-rotation"
+      
+  # 研究分析场景
+  research:
+    enabled: true
+    workflows:
+      - "daily-news-summary"
+      - "market-research"
+      - "competitive-analysis"
+
+# ==================== 工作流模板配置 ====================
+templates:
+  # 模板存储
+  storage:
+    path: "~/.openclaw/templates"
+    auto_reload: true
+    
+  # 内置模板
+  builtin:
+    - name: "simple-notification"
+      description: "简单的通知工作流"
+    - name: "conditional-branching"
+      description: "条件分支示例"
+    - name: "parallel-processing"
+      description: "并行处理示例"
+    - name: "error-handling"
+      description: "错误处理示例"
+    - name: "data-transformation"
+      description: "数据转换管道"
+
+# ==================== 性能调优 ====================
+performance:
+  # 缓存配置
+  cache:
+    enabled: true
+    type: "memory"  # memory, redis
+    ttl_seconds: 3600
+    max_size_mb: 100
+    
+  # 连接池
+  connection_pool:
+    max_connections: 50
+    idle_timeout: 300
+    
+  # 资源限制
+  resources:
+    max_memory_mb: 2048
+    max_cpu_percent: 80
+
+# ==================== 调试配置 ====================
+debug:
+  # 开发模式
+  development_mode: false
+  
+  # 详细日志
+  verbose_logging: false
+  
+  # 模拟模式
+  dry_run: false
+  
+  # 测试钩子
+  test_hooks:
+    enabled: false
+    test_data_path: "~/.openclaw/test-data"

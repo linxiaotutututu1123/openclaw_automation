@@ -1,0 +1,166 @@
+# 场景配置文件 - 开发工作流
+# 场景ID: dev-workflow-pr-review
+# 描述: PR创建后的自动代码审查流程
+
+scenario:
+  id: "dev-workflow-pr-review"
+  name: "PR自动代码审查"
+  description: "当GitHub PR被创建时，自动进行代码质量检查、安全扫描和AI审查"
+  version: "1.0.0"
+  category: "development"
+  enabled: true
+  
+  # 触发器配置
+  trigger:
+    type: "webhook"
+    source: "github"
+    events:
+      - "pull_request.opened"
+      - "pull_request.synchronize"
+    filters:
+      - condition: "{{event.payload.action}} == 'opened' or {{event.payload.action}} == 'synchronize'"
+      - condition: "{{event.payload.pull_request.draft}} == false"
+      
+  # 变量定义
+  variables:
+    - name: "pr_number"
+      value: "{{event.payload.pull_request.number}}"
+    - name: "repo_full_name"
+      value: "{{event.payload.repository.full_name}}"
+    - name: "pr_branch"
+      value: "{{event.payload.pull_request.head.ref}}"
+    - name: "base_branch"
+      value: "{{event.payload.pull_request.base.ref}}"
+    - name: "pr_author"
+      value: "{{event.payload.pull_request.user.login}}"
+    - name: "files_changed"
+      value: "{{event.payload.pull_request.changed_files}}"
+      
+  # 工作流步骤
+  workflow:
+    - step: 1
+      id: "fetch_pr_details"
+      name: "获取PR详情"
+      skill: "github"
+      action: "get_pr_details"
+      input:
+        repo: "{{variables.repo_full_name}}"
+        pr_number: "{{variables.pr_number}}"
+      output:
+        pr_data: "{{result}}"
+      timeout: 30
+      
+    - step: 2
+      id: "lint_check"
+      name: "代码风格检查"
+      skill: "github"
+      action: "run_linter"
+      input:
+        repo: "{{variables.repo_full_name}}"
+        sha: "{{steps.fetch_pr_details.output.pr_data.head.sha}}"
+      condition: "{{variables.files_changed}} > 0"
+      parallel: true
+      
+    - step: 3
+      id: "security_scan"
+      name: "安全漏洞扫描"
+      skill: "security-audit"
+      action: "scan_dependencies"
+      input:
+        repo: "{{variables.repo_full_name}}"
+        branch: "{{variables.pr_branch}}"
+      condition: "{{config.enable_security_scan}}"
+      parallel: true
+      
+    - step: 4
+      id: "ai_code_review"
+      name: "AI代码审查"
+      skill: "claude-code"
+      action: "review_code"
+      input:
+        repo: "{{variables.repo_full_name}}"
+        pr_number: "{{variables.pr_number}}"
+        diff: "{{steps.fetch_pr_details.output.pr_data.diff}}"
+      depends_on: ["fetch_pr_details"]
+      timeout: 120
+      
+    - step: 5
+      id: "post_review_comment"
+      name: "发布审查评论"
+      skill: "github"
+      action: "create_review"
+      input:
+        repo: "{{variables.repo_full_name}}"
+        pr_number: "{{variables.pr_number}}"
+        body: "{{steps.ai_code_review.output.review}}"
+        event: "COMMENT"
+      depends_on: ["ai_code_review", "lint_check", "security_scan"]
+      condition: "{{steps.ai_code_review.output.has_issues}}"
+      
+    - step: 6
+      id: "notify_slack"
+      name: "Slack通知"
+      skill: "slack"
+      action: "send_message"
+      input:
+        channel: "#dev-reviews"
+        blocks:
+          - type: "header"
+            text:
+              type: "plain_text"
+              text: "🔍 PR审查完成"
+          - type: "section"
+            fields:
+              - type: "mrkdwn"
+                text: "*PR:* #{{variables.pr_number}}"
+              - type: "mrkdwn"
+                text: "*作者:* {{variables.pr_author}}"
+              - type: "mrkdwn"
+                text: "*仓库:* {{variables.repo_full_name}}"
+              - type: "mrkdwn"
+                text: "*状态:* {{steps.ai_code_review.output.status}}"
+          - type: "actions"
+            elements:
+              - type: "button"
+                text: "查看PR"
+                url: "{{event.payload.pull_request.html_url}}"
+      depends_on: ["post_review_comment"]
+      condition: "{{config.enable_slack_notifications}}"
+      
+    - step: 7
+      id: "update_notion"
+      name: "更新Notion任务状态"
+      skill: "notion"
+      action: "update_page"
+      input:
+        database_id: "{{config.notion_pr_database_id}}"
+        filter:
+          property: "GitHub PR"
+          url:
+            equals: "{{event.payload.pull_request.html_url}}"
+        properties:
+          Status:
+            select:
+              name: "Reviewed"
+          Review Date:
+            date:
+              start: "{{now()}}"
+      depends_on: ["notify_slack"]
+      optional: true  # 允许失败
+      
+  # 错误处理
+  error_handling:
+    - condition: "{{step.status}} == 'failed'"
+      action: "notify"
+      target: "slack://#ops-alerts"
+      message: "⚠️ PR审查流程失败: {{step.name}} - {{step.error}}"
+      
+  # 完成处理
+  on_complete:
+    - action: "log_metrics"
+      data:
+        scenario: "dev-workflow-pr-review"
+        pr_number: "{{variables.pr_number}}"
+        duration: "{{workflow.duration}}"
+        success: "{{workflow.success}}"
+        steps_executed: "{{workflow.steps_completed}}"

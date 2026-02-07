@@ -1,0 +1,17 @@
+=== 浏览器自动化技能 (16个) ===
+agent-browser
+agent-browser-2
+agent-browser-clawdbot
+alexander-spring-browser-cash
+browser-cash
+browser-ladder
+browser-use
+chromecast-control
+clawbrowser
+fast-browser-use
+k8s-browser
+kesslerio-stealth-browser
+playwright-cli
+shawnpana-browser-use
+thesethrose-agent-browser
+verify-on-browser
